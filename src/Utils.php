@@ -14,6 +14,8 @@ use \Aternos\IO\System\Directory\Directory;
 use Aternos\Nbt\IO\Reader\GZipCompressedStringReader;
 use Aternos\Nbt\NbtFormat;
 use Aternos\Nbt\Tag\{CompoundTag, Tag};
+use RuntimeException;
+use Throwable;
 
 
 const TIME_PARSER_RE = '/^(?!$)(?:(?:(?\'days\'\d+)d)?(?:(?\'hr\'\d+)hr?)?(?:(?\'min\'\d+)m(?!s))?(?:(?\'sec\'\d+)(?:s(?:ec)?)?)?|(?\'gt\'\d+)g?t)$/i';
@@ -33,11 +35,23 @@ class Utils {
 
   const DEFAULT_MIN_INHABITATED_TIME = 10 * GAME_TICKS_PER_MINUTE; // 10 mins
 
+  /**
+   * Prints a tagged error message and stops the script.
+   * The "$scope" tag identifies the exact place the error came from.
+   */
+  public static function fail(string $scope, string $message): never {
+    echo '[' . $scope . '] ' . $message . PHP_EOL;
+    exit(1);
+  }
+
   public static function run_tasks(Taskmaster $taskmaster) {
     foreach ($taskmaster->waitAndHandleTasks() as $task) {
-      if ($task->getError()) {
+      if ($error = $task->getError()) {
         $taskmaster->stop();
-        throw $task->getError();
+        throw new RuntimeException(
+          '[Utils::run_tasks] Task "' . get_class($task) . '" failed: '
+          . $error->getMessage(), previous: $error
+        );
       }
     }
     $taskmaster->stop();
@@ -46,23 +60,42 @@ class Utils {
   public static function prune_world(
     string $input_dir, ?string $output_dir = null, int $min_inhabitated_time = 0
   ) {
+    $given_input_dir = $input_dir;
     $input_dir = realpath(rtrim($input_dir, DIRECTORY_SEPARATOR));
 
-    if ($input_dir === false or !is_dir($input_dir) or count(scandir($input_dir)) === 2)
-      exit('World must be a directory and not empty' . PHP_EOL);
+    if ($input_dir === false or !is_dir($input_dir))
+      self::fail(
+        'Utils::prune_world',
+        'Input world path does not exist or is not a directory: "' . $given_input_dir . '"'
+      );
+
+    if (count(scandir($input_dir)) === 2)
+      self::fail('Utils::prune_world', 'Input world directory is empty: "' . $input_dir . '"');
 
     $moveOutput = false;
 
     if ($output_dir === null) {
-      $output_dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'thanos-' . uniqid();
+      // The output has to live on the same filesystem as the world, otherwise
+      // the final rename() fails with "Invalid cross-device link" (e.g. /tmp vs /mnt/<drive>).
+      $output_dir = dirname($input_dir) . DIRECTORY_SEPARATOR
+        . '.thanos-tmp-' . uniqid();
       $moveOutput = true;
+    } else if (!file_exists($output_dir)) {
+      if (!mkdir($output_dir, recursive: true) and !is_dir($output_dir))
+        self::fail(
+          'Utils::prune_world', 'Could not create output directory: "' . $output_dir . '"'
+        );
+    } else if (!is_dir($output_dir)) {
+      self::fail(
+        'Utils::prune_world',
+        'Output path exists but is not a directory: "' . $output_dir . '"'
+      );
+    } else if (count(scandir($output_dir)) !== 2) {
+      self::fail(
+        'Utils::prune_world',
+        'Output directory must be empty, but it already contains files: "' . $output_dir . '"'
+      );
     }
-
-    else if (!file_exists($output_dir))
-      mkdir($output_dir, recursive: true);
-
-    else if (count(scandir($output_dir)) === 2)
-      exit('Output directory must be empty' . PHP_EOL);
 
     $startTime = microtime(true);
     $destination = new Directory($output_dir);
@@ -72,14 +105,50 @@ class Utils {
       new InhabitedTimePattern($min_inhabitated_time, false),
     ]);
     // $thanos->setMinInhabitedTime($min_inhabitated_time);
-    $removedChunks = $thanos->snap($world, $destination);
-    if ($moveOutput) {
-      // Helper::removeDirectory($input_dir);
-      // Helper::copyDirectory($output_dir, $input_dir);
-      // Helper::removeDirectory($output_dir);
 
-      $world->getSource()->delete();
-      $destination->move($world->getSource()->getPath());
+    try {
+      $removedChunks = $thanos->snap($world, $destination);
+    } catch (Throwable $e) {
+      if ($moveOutput) {
+        try {
+          $destination->delete();
+        } catch (Throwable) {
+          // Keep the original error.
+        }
+      }
+      throw $e;
+    }
+
+    if ($moveOutput) {
+      // Swap the pruned copy into place without ever deleting the only copy:
+      // world -> backup, temp -> world, then delete the backup.
+      $backup_path = dirname($input_dir) . DIRECTORY_SEPARATOR
+        . '.thanos-old-' . uniqid();
+
+      if (!@rename($input_dir, $backup_path))
+        self::fail(
+          'Utils::prune_world',
+          'Could not rename the original world to a backup path: "'
+          . $input_dir . '" -> "' . $backup_path
+          . '". The pruned world is still at "' . $destination->getPath() . '".'
+        );
+
+      try {
+        $destination->move($input_dir);
+      } catch (Throwable $e) {
+        $restored = @rename($backup_path, $input_dir);
+        throw new RuntimeException(
+          '[Utils::prune_world] Could not move the pruned world into place: "'
+          . $destination->getPath() . '" -> "' . $input_dir . '" ('
+          . $e->getMessage() . '). '
+          . ($restored
+            ? 'The original world was restored.'
+            : 'Restoring the original world failed; it is at "' . $backup_path . '".'),
+          previous: $e
+        );
+      }
+
+      (new Directory($backup_path))->delete();
     }
 
     echo sprintf(
@@ -90,15 +159,18 @@ class Utils {
 
 
   public static function parse_time_input(string $timeString): int {
-    $re_match = preg_match_all(
-      TIME_PARSER_RE, preg_replace('/\s+/', '', ltrim($timeString, "0")),
-      $matches, PREG_SET_ORDER, 0
-    );
+    $normalized_time = preg_replace('/\s+/', '', ltrim($timeString, "0"));
 
-    if ($re_match === null)
-      exit(
-        "The inhabitated time is not in the right format. (Got "
-        . $timeString . ")" . PHP_EOL
+    if (
+      !preg_match_all(
+        TIME_PARSER_RE, $normalized_time, $matches, PREG_SET_ORDER, 0
+      )
+      or empty($matches)
+    )
+      self::fail(
+        'Utils::parse_time_input',
+        'Invalid inhabited time "' . $timeString . '". Use <days>d<hr>h<min>m<sec>s '
+        . 'or <ticks>gt, e.g. "5m", "1h30m" or "72000gt".'
       );
 
     $min_inhabitated_time = (
@@ -109,9 +181,10 @@ class Utils {
     ) or intval($matches[0]['gt'] ?? 0);
 
     if ($min_inhabitated_time <= 0)
-      exit(
-        "Minimum inhabitated time must be greater than 0, but got "
-        . $min_inhabitated_time . PHP_EOL
+      self::fail(
+        'Utils::parse_time_input',
+        'Minimum inhabited time must be greater than 0, but "' . $timeString
+        . '" parses to ' . $min_inhabitated_time . ' ticks.'
       );
 
     return $min_inhabitated_time;
@@ -124,46 +197,111 @@ class Utils {
       $res = '/mnt/' . strtolower($res[0]) . substr($res, 2);
 
     if (!is_dir($res) or !file_exists($res))
-      exit('"' . $path . '" folder doesn\'t exist.');
+      self::fail(
+        'Utils::win_to_wsl_linux_path',
+        'Path does not exist or is not a directory: "' . $path . '"'
+      );
 
     $res = realpath($res);
 
     if ($res == false)
-      exit('"' . $path . '" is not a proper folder path.');
+      self::fail(
+        'Utils::win_to_wsl_linux_path',
+        'Could not resolve path to a real directory: "' . $path . '"'
+      );
 
     return $res . DIRECTORY_SEPARATOR;
   }
 
   public static function save_all_worlds_last_played_value_to_config(string $inst_mc_dir) {
-    if (!is_dir($inst_mc_dir) or basename($inst_mc_dir) !== '.minecraft')
-      exit("Instance path must be a folder." . PHP_EOL);
-  
+    if (
+      !is_dir($inst_mc_dir)
+      or basename(rtrim($inst_mc_dir, DIRECTORY_SEPARATOR)) !== 'minecraft'
+    )
+      self::fail(
+        'Utils::save_all_worlds_last_played_value_to_config',
+        'Instance path must be the "minecraft" directory of a Minecraft instance, got: "'
+        . $inst_mc_dir . '"'
+      );
+
     $inst_mc_dir = rtrim($inst_mc_dir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
     $saves_dir = $inst_mc_dir . 'saves' . DIRECTORY_SEPARATOR;
+
+    if (!is_dir($saves_dir))
+      self::fail(
+        'Utils::save_all_worlds_last_played_value_to_config',
+        'Saves directory does not exist: "' . $saves_dir . '"'
+      );
+
     $worlds_dirs_list = scandir($saves_dir);
-  
+
     if (count($worlds_dirs_list) === 2)
-      exit("Saves folder is empty" . PHP_EOL);
-  
+      self::fail(
+        'Utils::save_all_worlds_last_played_value_to_config',
+        'No worlds found in saves directory: "' . $saves_dir . '"'
+      );
+
     $last_played_json = [];
-  
+
     foreach ($worlds_dirs_list as $world_dir) {
       if ($world_dir === '.' or $world_dir === '..')
         continue;
-  
+
+      // Leftover temporary/backup folders are not worlds.
+      if (str_starts_with($world_dir, '.thanos-'))
+        continue;
+
+      $world_dir_abs = $saves_dir . $world_dir . DIRECTORY_SEPARATOR;
+
+      if (!is_dir($world_dir_abs))
+        continue;
+
+      $level_dat_path = $world_dir_abs . 'level.dat';
+
+      if (!is_file($level_dat_path))
+        self::fail(
+          'Utils::save_all_worlds_last_played_value_to_config',
+          'World "' . $world_dir . '" has no level.dat file: "' . $level_dat_path . '"'
+        );
+
       $nbt_data = Tag::load(new GZipCompressedStringReader(
-        file_get_contents($saves_dir . $world_dir . DIRECTORY_SEPARATOR . 'level.dat'),
+        file_get_contents($level_dat_path),
         NbtFormat::JAVA_EDITION
       ));
-  
+
       if (!$nbt_data instanceof CompoundTag)
-        return;
-  
-      $last_played_json[$world_dir] = $nbt_data->getCompound('Data')->getLong('LastPlayed')->getValue();
+        self::fail(
+          'Utils::save_all_worlds_last_played_value_to_config',
+          'level.dat of world "' . $world_dir . '" is not a compound NBT tag.'
+        );
+
+      $data_tag = $nbt_data->getCompound('Data');
+
+      if ($data_tag === null)
+        self::fail(
+          'Utils::save_all_worlds_last_played_value_to_config',
+          'level.dat of world "' . $world_dir . '" is missing the "Data" tag.'
+        );
+
+      $last_played_tag = $data_tag->getLong('LastPlayed');
+
+      if ($last_played_tag === null)
+        self::fail(
+          'Utils::save_all_worlds_last_played_value_to_config',
+          'level.dat of world "' . $world_dir . '" is missing the "LastPlayed" tag.'
+        );
+
+      $last_played_json[$world_dir] = $last_played_tag->getValue();
     }
-  
+
     $res = [];
     $res['last_played_timestamps'] = $last_played_json;
-    file_put_contents($inst_mc_dir . CONFIG_FILENAME, json_encode($res));
+    $config_path = $inst_mc_dir . CONFIG_FILENAME;
+
+    if (file_put_contents($config_path, json_encode($res)) === false)
+      self::fail(
+        'Utils::save_all_worlds_last_played_value_to_config',
+        'Could not write config file: "' . $config_path . '"'
+      );
   }
 }

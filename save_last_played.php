@@ -10,7 +10,7 @@ $getopt = new GetOpt();
 
 $getopt->addOperand(
   Operand::create("inst-mc-dir", Operand::REQUIRED)
-    ->setDescription(".minecraft folder of the MC Instance")
+    ->setDescription("minecraft folder of the MC Instance")
 );
 
 $getopt->getHelp()->setTexts([
@@ -35,7 +35,12 @@ try {
     exit(0);
   }
 
-  echo $e->getMessage() . PHP_EOL . PHP_EOL . $getopt->getHelpText();
+  if ($e instanceof \GetOpt\ArgumentException) {
+    echo $e->getMessage() . PHP_EOL . PHP_EOL . $getopt->getHelpText();
+    exit(1);
+  }
+
+  echo '[save_last_played] Error: ' . $e->getMessage() . PHP_EOL;
   exit(1);
 }
 

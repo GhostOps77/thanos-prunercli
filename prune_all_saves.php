@@ -23,7 +23,7 @@ $getopt = new GetOpt([
 
 $getopt->addOperands([
   Operand::create('inst-mc-dir', Operand::REQUIRED)
-    ->setDescription(".minecraft folder of the MC Instance")
+    ->setDescription("minecraft folder of the MC Instance")
 ]);
 
 
@@ -37,22 +37,13 @@ $getopt->getHelp()->setTexts([
 ]);
 
 
-try {
-  $getopt->process();
-} catch (Exception $e) {
-  if (count($argv) === 1 or $getopt->getOption('help')) {
-    echo $getopt->getHelpText();
-    exit(0);
-  }
-
-  echo $e->getMessage() . PHP_EOL . PHP_EOL . $getopt->getHelpText();
-  exit(1);
-}
-
-
 function prune_all_saves(string $inst_mc_dir, int $min_inhabitated_time) {
-  if (!is_dir($inst_mc_dir) or basename($inst_mc_dir) !== '.minecraft')
-    exit("Instance path must be a folder." . PHP_EOL);
+  if (!is_dir($inst_mc_dir) or basename($inst_mc_dir) !== 'minecraft')
+    Utils::fail(
+      'prune_all_saves',
+      'Instance path must be the "minecraft" directory of a Minecraft instance, got: "'
+      . $inst_mc_dir . '"'
+    );
 
   $taskmaster = new \Aternos\Taskmaster\Taskmaster();
   $taskmaster->autoDetectWorkers(8);
@@ -68,6 +59,11 @@ function prune_all_saves(string $inst_mc_dir, int $min_inhabitated_time) {
 try {
   $getopt->process();
 
+  if ($getopt->getOption('help')) {
+    echo $getopt->getHelpText();
+    exit(0);
+  }
+
   prune_all_saves(
     Utils::win_to_wsl_linux_path($getopt->getOperand('inst-mc-dir')),
     Utils::parse_time_input($getopt->getOption('min-inhabitated-time'))
@@ -78,6 +74,11 @@ try {
     exit(0);
   }
 
-  echo $e->getMessage() . PHP_EOL . PHP_EOL . $getopt->getHelpText();
+  if ($e instanceof \GetOpt\ArgumentException) {
+    echo $e->getMessage() . PHP_EOL . PHP_EOL . $getopt->getHelpText();
+    exit(1);
+  }
+
+  echo '[prune_all_saves] Error: ' . $e->getMessage() . PHP_EOL;
   exit(1);
 }

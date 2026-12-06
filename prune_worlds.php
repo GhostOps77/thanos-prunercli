@@ -9,13 +9,10 @@ use PrunerCLI\{WorldsPrunerTaskFactory, Utils};
 
 
 function prune_all_worlds(
-  array $worlds_dir_list, string $output_dir = null, int $min_inhabitated_time = 0
+  array $worlds_dir_list, ?string $output_dir = null, int $min_inhabitated_time = 0
 ) {
   $taskmaster = new Taskmaster();
   $taskmaster->autoDetectWorkers(6);
-
-  foreach ($worlds_dir_list as $world_dir)
-    $world_dir = Utils::win_to_wsl_linux_path($world_dir);
 
   $taskmaster->addTaskFactory(
     new WorldsPrunerTaskFactory($worlds_dir_list, $output_dir, $min_inhabitated_time)
@@ -59,9 +56,19 @@ $getopt->getHelp()->setTexts([
 try {
   $getopt->process();
 
+  if ($getopt->getOption('help')) {
+    echo $getopt->getHelpText();
+    exit(0);
+  }
+
+  $output_dir = $getopt->getOption('output-dir');
+
   prune_all_worlds(
-    $getopt->getOperand('worlds'),
-    Utils::win_to_wsl_linux_path($getopt->getOperand('output-dir')),
+    array_map(
+      fn(string $world_dir) => Utils::win_to_wsl_linux_path($world_dir),
+      $getopt->getOperand('worlds')
+    ),
+    $output_dir === null ? null : Utils::win_to_wsl_linux_path($output_dir),
     Utils::parse_time_input($getopt->getOption('min-inhabitated-time'))
   );
 } catch (Exception $e) {
@@ -70,6 +77,11 @@ try {
     exit(0);
   }
 
-  echo $e->getMessage() . PHP_EOL . PHP_EOL . $getopt->getHelpText();
+  if ($e instanceof \GetOpt\ArgumentException) {
+    echo $e->getMessage() . PHP_EOL . PHP_EOL . $getopt->getHelpText();
+    exit(1);
+  }
+
+  echo '[prune_worlds] Error: ' . $e->getMessage() . PHP_EOL;
   exit(1);
 }
