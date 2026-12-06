@@ -4,8 +4,6 @@ namespace PrunerCLI;
 
 use Aternos\Taskmaster\Task\{TaskFactory, TaskInterface};
 
-use PrunerCLI\WorldPrunerTask;
-
 use Generator;
 
 
@@ -35,6 +33,12 @@ class WorldsPrunerTaskFactory extends TaskFactory {
       $world_output_dir = null;
       if ($this->output_dir != null)
         $world_output_dir = $this->output_dir . DIRECTORY_SEPARATOR . basename($world_dir);
+
+      Debug::log(
+        'WorldsPrunerTaskFactory',
+        'queueing world "' . basename($world_dir) . '" -> "'
+        . ($world_output_dir ?? '(temporary sibling)') . '"'
+      );
 
       yield new WorldPrunerTask($world_dir, $world_output_dir, $this->min_inhabitated_time);
     }

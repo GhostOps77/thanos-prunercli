@@ -3,10 +3,15 @@
 
 require_once 'vendor/autoload.php';
 
-use GetOpt\{GetOpt, Operand};
-use PrunerCLI\Utils;
+use GetOpt\{GetOpt, Operand, Option};
+use PrunerCLI\{Debug, Utils, WorldStore};
 
-$getopt = new GetOpt();
+$getopt = new GetOpt([
+  Option::create('h', 'help', GetOpt::NO_ARGUMENT)
+    ->setDescription('Shows this help message'),
+  Option::create('d', 'debug', GetOpt::NO_ARGUMENT)
+    ->setDescription('Prints what the script is doing, step by step'),
+]);
 
 $getopt->addOperand(
   Operand::create("inst-mc-dir", Operand::REQUIRED)
@@ -26,9 +31,20 @@ $getopt->getHelp()->setTexts([
 try {
   $getopt->process();
 
-  Utils::save_all_worlds_last_played_value_to_config(
-    Utils::win_to_wsl_linux_path($getopt->getOperand('inst-mc-dir'))
-  );
+  if ($getopt->getOption('help')) {
+    echo $getopt->getHelpText();
+    exit(0);
+  }
+
+  if ($getopt->getOption('debug'))
+    Debug::enable();
+
+  $inst_mc_dir = Utils::win_to_wsl_linux_path($getopt->getOperand('inst-mc-dir'));
+  Debug::log('save_last_played', 'instance: "' . $inst_mc_dir . '"');
+
+  WorldStore::saveAllLastPlayed($inst_mc_dir);
+
+  Debug::log('save_last_played', 'last-played config written');
 } catch (Exception $e) {
   if (count($argv) === 1 or $getopt->getOption('help')) {
     echo $getopt->getHelpText();
@@ -43,5 +59,3 @@ try {
   echo '[save_last_played] Error: ' . $e->getMessage() . PHP_EOL;
   exit(1);
 }
-
-?>

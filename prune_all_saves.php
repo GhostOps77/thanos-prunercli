@@ -3,17 +3,19 @@
 
 require_once 'vendor/autoload.php';
 
+use Aternos\Taskmaster\Taskmaster;
 use GetOpt\{GetOpt, Operand, Option};
 
-use PrunerCLI\{SavesPrunerTaskFactory, Utils};
+use PrunerCLI\{Debug, SavesPrunerTaskFactory, TaskRunner, TimeInput, Utils, WorldStore};
 
 
 $getopt = new GetOpt([
   Option::create('h', 'help', GetOpt::NO_ARGUMENT)
     ->setDescription('Shows this help message'),
+  Option::create('d', 'debug', GetOpt::NO_ARGUMENT)
+    ->setDescription('Prints what the script is doing, step by step'),
   Option::create('t', 'min-inhabitated-time', GetOpt::OPTIONAL_ARGUMENT)
-    ->setDefaultValue(Utils::DEFAULT_MIN_INHABITATED_TIME)
-    // // ->setArgumentName('inhabitated time')
+    ->setDefaultValue(TimeInput::DEFAULT_MIN_INHABITATED_TIME)
     ->setDescription(
       'Minimum time a chunk must remain inhabited to avoid being deleted. '
       . '(Usage: #d#h#m#s#ms or #gt).'
@@ -38,21 +40,14 @@ $getopt->getHelp()->setTexts([
 
 
 function prune_all_saves(string $inst_mc_dir, int $min_inhabitated_time) {
-  if (!is_dir($inst_mc_dir) or basename($inst_mc_dir) !== 'minecraft')
-    Utils::fail(
-      'prune_all_saves',
-      'Instance path must be the "minecraft" directory of a Minecraft instance, got: "'
-      . $inst_mc_dir . '"'
-    );
-
-  $taskmaster = new \Aternos\Taskmaster\Taskmaster();
+  $taskmaster = new Taskmaster();
   $taskmaster->autoDetectWorkers(8);
   $taskmaster->addTaskFactory(
     new SavesPrunerTaskFactory($inst_mc_dir, $min_inhabitated_time)
   );
 
-  Utils::run_tasks($taskmaster);
-  Utils::save_all_worlds_last_played_value_to_config($inst_mc_dir);
+  TaskRunner::run($taskmaster);
+  WorldStore::saveAllLastPlayed($inst_mc_dir);
 }
 
 
@@ -64,10 +59,20 @@ try {
     exit(0);
   }
 
-  prune_all_saves(
-    Utils::win_to_wsl_linux_path($getopt->getOperand('inst-mc-dir')),
-    Utils::parse_time_input($getopt->getOption('min-inhabitated-time'))
+  if ($getopt->getOption('debug'))
+    Debug::enable();
+
+  $inst_mc_dir = Utils::win_to_wsl_linux_path($getopt->getOperand('inst-mc-dir'));
+  $time_input = $getopt->getOption('min-inhabitated-time');
+  $min_inhabitated_time = TimeInput::parse($time_input);
+
+  Debug::log('prune_all_saves', 'instance: "' . $inst_mc_dir . '"');
+  Debug::log(
+    'prune_all_saves', 'minimum inhabited time: ' . $min_inhabitated_time
+    . ' ticks (input: "' . $time_input . '")'
   );
+
+  prune_all_saves($inst_mc_dir, $min_inhabitated_time);
 } catch (Exception $e) {
   if (count($argv) === 1 or $getopt->getOption('help')) {
     echo $getopt->getHelpText();
